@@ -1,2 +1,0 @@
-# Tasbeeh
-Built by RawyBuild
