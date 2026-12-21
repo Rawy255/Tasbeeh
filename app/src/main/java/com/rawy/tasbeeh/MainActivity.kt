@@ -1,5 +1,6 @@
 package com.rawy.tasbeeh
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -7,7 +8,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -37,17 +38,6 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var goalBtn: Button
     private var inAdhkar = false
-    private var player: MediaPlayer? = null
-
-    private fun stopAudio() {
-        player?.release()
-        player = null
-    }
-
-    override fun onPause() {
-        super.onPause()
-        player?.pause()
-    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -98,6 +88,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
         showCounter()
     }
 
@@ -106,7 +99,6 @@ class MainActivity : Activity() {
     }
 
     private fun showCounter() {
-        stopAudio()
         inAdhkar = false
         buttons.clear()
         val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
@@ -305,6 +297,7 @@ class MainActivity : Activity() {
         inAdhkar = true
         val items = adhkarList(evening)
         val prefix = if (evening) "e_" else "m_"
+        val key = if (evening) "evening" else "morning"
         val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val counts = IntArray(items.size)
@@ -316,6 +309,12 @@ class MainActivity : Activity() {
             e.putString(prefix + "date", today)
             counts.forEachIndexed { i, c -> e.putInt(prefix + i, c) }
             e.apply()
+        }
+        var idx = items.indices.firstOrNull { counts[it] < items[it].second } ?: items.size - 1
+        val palette = if (evening) {
+            listOf("#312E81", "#4C1D95", "#701A75", "#1E3A8A", "#134E4A", "#581C87")
+        } else {
+            listOf("#14532D", "#7C2D12", "#713F12", "#134E4A", "#1E3A8A", "#831843")
         }
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -332,17 +331,19 @@ class MainActivity : Activity() {
         root.addView(head, LinearLayout.LayoutParams(match, wrap))
 
         val prog = TextView(this)
-        prog.textSize = 16f
+        prog.textSize = 15f
         prog.setTextColor(Color.parseColor("#94A3B8"))
         prog.gravity = Gravity.CENTER
         val progLp = LinearLayout.LayoutParams(match, wrap)
         progLp.topMargin = dp(8)
-        progLp.bottomMargin = dp(8)
         root.addView(prog, progLp)
-        fun renderProg() {
-            val done = items.indices.count { counts[it] >= items[it].second }
-            prog.text = "أنجزت $done من " + items.size + "  •  اضغط زر العد بعد كل مرة، والضغط المطول للتراجع"
-        }
+
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.progressTintList = ColorStateList.valueOf(Color.parseColor("#4ADE80"))
+        bar.max = items.size
+        val barLp = LinearLayout.LayoutParams(match, dp(10))
+        barLp.topMargin = dp(8)
+        root.addView(bar, barLp)
 
         val nav = LinearLayout(this)
         nav.orientation = LinearLayout.HORIZONTAL
@@ -353,90 +354,145 @@ class MainActivity : Activity() {
         val resetLp = LinearLayout.LayoutParams(0, wrap, 1f)
         resetLp.setMargins(dp(8), 0, 0, 0)
         nav.addView(resetAll, resetLp)
-        root.addView(nav, LinearLayout.LayoutParams(match, wrap))
+        val navLp = LinearLayout.LayoutParams(match, wrap)
+        navLp.topMargin = dp(12)
+        root.addView(nav, navLp)
 
-        val audioBtn = styled("تشغيل الصوت ▶", "#14532D", "#BBF7D0")
-        audioBtn.setOnClickListener {
-            val current = player
-            when {
-                current == null -> {
-                    val resId = if (evening) R.raw.evening else R.raw.morning
-                    player = MediaPlayer.create(this, resId)
-                    player?.setOnCompletionListener {
-                        stopAudio()
-                        audioBtn.text = "تشغيل الصوت ▶"
-                    }
-                    player?.start()
-                    audioBtn.text = "إيقاف مؤقت ⏸"
-                }
-                current.isPlaying -> {
-                    current.pause()
-                    audioBtn.text = "استئناف الصوت ▶"
-                }
-                else -> {
-                    current.start()
-                    audioBtn.text = "إيقاف مؤقت ⏸"
-                }
+        val audioRow = LinearLayout(this)
+        audioRow.orientation = LinearLayout.HORIZONTAL
+        val audioBtn = styled("", "#14532D", "#BBF7D0")
+        val stopBtn = styled("إيقاف الصوت", "#1E293B", "#FCA5A5")
+        fun renderAudio() {
+            audioBtn.text = when {
+                AudioService.currentKey == key && AudioService.state == "playing" -> "إيقاف مؤقت ⏸"
+                AudioService.currentKey == key && AudioService.state == "paused" -> "استئناف الصوت ▶"
+                else -> "تشغيل الصوت ▶"
             }
         }
+        audioBtn.setOnClickListener {
+            when {
+                AudioService.currentKey == key && AudioService.state == "playing" ->
+                    AudioService.send(this, "pause")
+                AudioService.currentKey == key && AudioService.state == "paused" ->
+                    AudioService.send(this, "resume")
+                else -> AudioService.send(this, "play", evening)
+            }
+            audioBtn.postDelayed({ renderAudio() }, 400)
+        }
+        stopBtn.setOnClickListener {
+            AudioService.send(this, "stop")
+            audioBtn.postDelayed({ renderAudio() }, 400)
+        }
+        renderAudio()
+        audioRow.addView(audioBtn, LinearLayout.LayoutParams(0, wrap, 2f))
+        val stopLp = LinearLayout.LayoutParams(0, wrap, 1f)
+        stopLp.setMargins(dp(8), 0, 0, 0)
+        audioRow.addView(stopBtn, stopLp)
         val audioLp = LinearLayout.LayoutParams(match, wrap)
         audioLp.topMargin = dp(12)
-        root.addView(audioBtn, audioLp)
+        root.addView(audioRow, audioLp)
 
-        val countBtns = ArrayList<Button>()
-        items.forEachIndexed { i, item ->
-            val card = LinearLayout(this)
-            card.orientation = LinearLayout.VERTICAL
-            card.background = bg(Color.parseColor("#1E293B"), 14)
-            card.setPadding(dp(16), dp(14), dp(16), dp(14))
-            val tv = TextView(this)
-            tv.text = (i + 1).toString() + ". " + item.first
-            tv.textSize = 18f
-            tv.setTextColor(Color.WHITE)
-            tv.setLineSpacing(dp(6).toFloat(), 1f)
-            card.addView(tv, LinearLayout.LayoutParams(match, wrap))
-            val btn = styled("", "#2563EB", "#FFFFFF")
-            fun renderBtn() {
-                if (counts[i] >= item.second) {
-                    btn.text = "تم ✓  " + counts[i] + " / " + item.second
-                    btn.background = bg(Color.parseColor("#14532D"), 14)
-                } else {
-                    btn.text = "عدّ: " + counts[i] + " / " + item.second
-                    btn.background = bg(Color.parseColor("#2563EB"), 14)
-                }
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.gravity = Gravity.CENTER
+        card.setPadding(dp(24), dp(28), dp(24), dp(28))
+        val cardText = TextView(this)
+        cardText.setTextColor(Color.WHITE)
+        cardText.gravity = Gravity.CENTER
+        cardText.setLineSpacing(dp(8).toFloat(), 1f)
+        card.addView(cardText, LinearLayout.LayoutParams(match, wrap))
+        val cardLp = LinearLayout.LayoutParams(match, wrap)
+        cardLp.topMargin = dp(16)
+        root.addView(card, cardLp)
+
+        val countBtn = styled("", "#2563EB", "#FFFFFF")
+        countBtn.textSize = 22f
+        val countLp = LinearLayout.LayoutParams(match, dp(72))
+        countLp.topMargin = dp(16)
+        root.addView(countBtn, countLp)
+
+        val moveRow = LinearLayout(this)
+        moveRow.orientation = LinearLayout.HORIZONTAL
+        val prevBtn = styled("السابق", "#1E293B", "#93C5FD")
+        val nextBtn = styled("التالي", "#1E293B", "#93C5FD")
+        moveRow.addView(prevBtn, LinearLayout.LayoutParams(0, wrap, 1f))
+        val nextLp = LinearLayout.LayoutParams(0, wrap, 1f)
+        nextLp.setMargins(dp(8), 0, 0, 0)
+        moveRow.addView(nextBtn, nextLp)
+        val moveLp = LinearLayout.LayoutParams(match, wrap)
+        moveLp.topMargin = dp(12)
+        root.addView(moveRow, moveLp)
+
+        fun renderCard() {
+            val done = items.indices.count { counts[it] >= items[it].second }
+            bar.progress = done
+            if (done >= items.size) {
+                prog.text = "أنجزت " + items.size + " من " + items.size
+                card.background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(Color.parseColor("#14532D"), Color.parseColor("#052E16"))
+                ).apply { cornerRadius = dp(24).toFloat() }
+                cardText.text = "أتممت " + (if (evening) "أذكار المساء" else "أذكار الصباح") + "\nتقبل الله منك ✓"
+                cardText.textSize = 26f
+                countBtn.text = "تم الكل ✓"
+                countBtn.background = bg(Color.parseColor("#14532D"), 16)
+                return
             }
-            btn.setOnClickListener {
-                if (counts[i] < item.second) {
-                    counts[i]++
-                    btn.performHapticFeedback(
-                        if (counts[i] >= item.second) HapticFeedbackConstants.LONG_PRESS
-                        else HapticFeedbackConstants.VIRTUAL_KEY
-                    )
-                    saveAdhkar()
-                    renderBtn()
-                    renderProg()
-                    if (items.indices.all { counts[it] >= items[it].second }) {
-                        Toast.makeText(this, "أتممت الأذكار، تقبل الله منك ✓", Toast.LENGTH_LONG).show()
-                    }
-                }
+            val item = items[idx]
+            prog.text = "الذكر " + (idx + 1) + " من " + items.size + "  •  أنجزت $done"
+            card.background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor(palette[idx % palette.size]), Color.parseColor("#0F172A"))
+            ).apply { cornerRadius = dp(24).toFloat() }
+            card.minimumHeight = dp(320)
+            cardText.text = item.first
+            cardText.textSize = when {
+                item.first.length > 320 -> 19f
+                item.first.length > 160 -> 21f
+                else -> 25f
             }
-            btn.setOnLongClickListener {
-                if (counts[i] > 0) {
-                    counts[i]--
-                    saveAdhkar()
-                    renderBtn()
-                    renderProg()
-                }
-                true
+            if (counts[idx] >= item.second) {
+                countBtn.text = "تم ✓  " + counts[idx] + " / " + item.second
+                countBtn.background = bg(Color.parseColor("#14532D"), 16)
+            } else {
+                countBtn.text = "عدّ: " + counts[idx] + " / " + item.second
+                countBtn.background = bg(Color.parseColor("#2563EB"), 16)
             }
-            renderBtn()
-            countBtns.add(btn)
-            val btnLp = LinearLayout.LayoutParams(match, wrap)
-            btnLp.topMargin = dp(10)
-            card.addView(btn, btnLp)
-            val cardLp = LinearLayout.LayoutParams(match, wrap)
-            cardLp.topMargin = dp(12)
-            root.addView(card, cardLp)
+        }
+        countBtn.setOnClickListener {
+            if (items.indices.all { counts[it] >= items[it].second }) return@setOnClickListener
+            if (counts[idx] < items[idx].second) {
+                counts[idx]++
+                countBtn.performHapticFeedback(
+                    if (counts[idx] >= items[idx].second) HapticFeedbackConstants.LONG_PRESS
+                    else HapticFeedbackConstants.VIRTUAL_KEY
+                )
+                saveAdhkar()
+                if (counts[idx] >= items[idx].second) {
+                    val next = items.indices.firstOrNull { it > idx && counts[it] < items[it].second }
+                        ?: items.indices.firstOrNull { counts[it] < items[it].second }
+                    if (next != null) idx = next
+                    else Toast.makeText(this, "أتممت الأذكار، تقبل الله منك ✓", Toast.LENGTH_LONG).show()
+                }
+                renderCard()
+            }
+        }
+        countBtn.setOnLongClickListener {
+            if (counts[idx] > 0) {
+                counts[idx]--
+                saveAdhkar()
+                renderCard()
+            }
+            true
+        }
+        card.setOnClickListener { countBtn.performClick() }
+        prevBtn.setOnClickListener {
+            if (idx > 0) idx--
+            renderCard()
+        }
+        nextBtn.setOnClickListener {
+            if (idx < items.size - 1) idx++
+            renderCard()
         }
         resetAll.setOnClickListener {
             AlertDialog.Builder(this)
@@ -445,17 +501,17 @@ class MainActivity : Activity() {
                 .setPositiveButton("تصفير") { _, _ ->
                     counts.fill(0)
                     saveAdhkar()
-                    showAdhkar(evening)
+                    idx = 0
+                    renderCard()
                 }
                 .setNegativeButton("إلغاء", null)
                 .show()
         }
-        renderProg()
+        renderCard()
         val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor("#0F172A"))
+        scroll.setBackgroundColor(Color.parseColor(if (evening) "#111827" else "#0C1A12"))
         scroll.isFillViewport = true
         scroll.addView(root)
         setContentView(scroll)
     }
-
 }
