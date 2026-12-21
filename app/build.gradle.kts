@@ -10,8 +10,8 @@ android {
         applicationId = "com.rawy.tasbeeh"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions {
@@ -31,7 +31,7 @@ tasks.register("downloadAdhkarAudio") {
         val dir = file("src/main/res/raw")
         dir.mkdirs()
         audio.forEach { (name, url) ->
-            val out = java.io.File(dir, name)
+            val out = dir.resolve(name)
             if (!out.exists() || out.length() < 100000) {
                 var done = false
                 var lastError: Exception? = null
@@ -39,7 +39,7 @@ tasks.register("downloadAdhkarAudio") {
                 while (!done && attempt < 3) {
                     attempt++
                     try {
-                        java.net.URL(url).openStream().use { input ->
+                        uri(url).toURL().openStream().use { input ->
                             out.outputStream().use { input.copyTo(it) }
                         }
                         done = out.length() >= 100000
