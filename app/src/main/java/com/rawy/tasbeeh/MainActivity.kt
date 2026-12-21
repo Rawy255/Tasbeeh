@@ -1,6 +1,7 @@
 package com.rawy.tasbeeh
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -17,6 +18,9 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
     private val adhkar = listOf("سبحان الله", "الحمد لله", "الله أكبر", "لا إله إلا الله", "أستغفر الله")
@@ -31,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var hint: TextView
     private lateinit var progress: ProgressBar
     private lateinit var goalBtn: Button
+    private var inAdhkar = false
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -81,6 +86,16 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        showCounter()
+    }
+
+    override fun onBackPressed() {
+        if (inAdhkar) showCounter() else super.onBackPressed()
+    }
+
+    private fun showCounter() {
+        inAdhkar = false
+        buttons.clear()
         val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
         for (i in counts.indices) counts[i] = prefs.getInt("c$i", 0)
         current = prefs.getInt("cur", 0).coerceIn(0, adhkar.size - 1)
@@ -174,9 +189,20 @@ class MainActivity : Activity() {
         }
         val reset = styled("تصفير", "#1E293B", "#FCA5A5")
         reset.setOnClickListener {
-            counts[current] = 0
-            save()
-            render()
+            if (counts[current] == 0) {
+                Toast.makeText(this, "العداد صفر أصلاً", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("تصفير العداد؟")
+                    .setMessage("سيتم تصفير عداد «" + adhkar[current] + "» وهو الآن " + counts[current] + ".")
+                    .setPositiveButton("تصفير") { _, _ ->
+                        counts[current] = 0
+                        save()
+                        render()
+                    }
+                    .setNegativeButton("إلغاء", null)
+                    .show()
+            }
         }
         for (b in listOf(goalBtn, undo, reset)) {
             val lp = LinearLayout.LayoutParams(0, wrap, 1f)
@@ -186,6 +212,21 @@ class MainActivity : Activity() {
         val actionsLp = LinearLayout.LayoutParams(match, wrap)
         actionsLp.topMargin = dp(12)
         root.addView(actions, actionsLp)
+
+        val adhkarRow = LinearLayout(this)
+        adhkarRow.orientation = LinearLayout.HORIZONTAL
+        val morningBtn = styled("أذكار الصباح", "#14532D", "#BBF7D0")
+        morningBtn.setOnClickListener { showAdhkar(false) }
+        val eveningBtn = styled("أذكار المساء", "#312E81", "#C7D2FE")
+        eveningBtn.setOnClickListener { showAdhkar(true) }
+        for (b in listOf(morningBtn, eveningBtn)) {
+            val lp = LinearLayout.LayoutParams(0, wrap, 1f)
+            lp.setMargins(dp(4), 0, dp(4), 0)
+            adhkarRow.addView(b, lp)
+        }
+        val adhkarLp = LinearLayout.LayoutParams(match, wrap)
+        adhkarLp.topMargin = dp(20)
+        root.addView(adhkarRow, adhkarLp)
 
         total = TextView(this)
         total.textSize = 18f
@@ -212,4 +253,168 @@ class MainActivity : Activity() {
         setContentView(scroll)
         render()
     }
+    private fun adhkarList(evening: Boolean): List<Pair<String, Int>> {
+        val list = ArrayList<Pair<String, Int>>()
+        list.add("آية الكرسي: الله لا إله إلا هو الحي القيوم، لا تأخذه سنة ولا نوم، له ما في السماوات وما في الأرض، من ذا الذي يشفع عنده إلا بإذنه، يعلم ما بين أيديهم وما خلفهم، ولا يحيطون بشيء من علمه إلا بما شاء، وسع كرسيه السماوات والأرض، ولا يئوده حفظهما، وهو العلي العظيم" to 1)
+        list.add("سورة الإخلاص: قل هو الله أحد، الله الصمد، لم يلد ولم يولد، ولم يكن له كفواً أحد" to 3)
+        list.add("سورة الفلق: قل أعوذ برب الفلق، من شر ما خلق، ومن شر غاسق إذا وقب، ومن شر النفاثات في العقد، ومن شر حاسد إذا حسد" to 3)
+        list.add("سورة الناس: قل أعوذ برب الناس، ملك الناس، إله الناس، من شر الوسواس الخناس، الذي يوسوس في صدور الناس، من الجنة والناس" to 3)
+        if (evening) {
+            list.add("أمسينا وأمسى الملك لله، والحمد لله، لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير، رب أسألك خير ما في هذه الليلة وخير ما بعدها، وأعوذ بك من شر ما في هذه الليلة وشر ما بعدها، رب أعوذ بك من الكسل وسوء الكبر، رب أعوذ بك من عذاب في النار وعذاب في القبر" to 1)
+            list.add("اللهم بك أمسينا، وبك أصبحنا، وبك نحيا، وبك نموت، وإليك المصير" to 1)
+        } else {
+            list.add("أصبحنا وأصبح الملك لله، والحمد لله، لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير، رب أسألك خير ما في هذا اليوم وخير ما بعده، وأعوذ بك من شر ما في هذا اليوم وشر ما بعده، رب أعوذ بك من الكسل وسوء الكبر، رب أعوذ بك من عذاب في النار وعذاب في القبر" to 1)
+            list.add("اللهم بك أصبحنا، وبك أمسينا، وبك نحيا، وبك نموت، وإليك النشور" to 1)
+        }
+        list.add("سيد الاستغفار: اللهم أنت ربي لا إله إلا أنت، خلقتني وأنا عبدك، وأنا على عهدك ووعدك ما استطعت، أعوذ بك من شر ما صنعت، أبوء لك بنعمتك علي، وأبوء بذنبي فاغفر لي، فإنه لا يغفر الذنوب إلا أنت" to 1)
+        val ashhad = if (evening) "أمسيت" else "أصبحت"
+        list.add("اللهم إني $ashhad أشهدك، وأشهد حملة عرشك، وملائكتك، وجميع خلقك، أنك أنت الله لا إله إلا أنت وحدك لا شريك لك، وأن محمداً عبدك ورسولك" to 4)
+        val ni3ma = if (evening) "أمسى" else "أصبح"
+        list.add("اللهم ما $ni3ma بي من نعمة أو بأحد من خلقك فمنك وحدك لا شريك لك، فلك الحمد ولك الشكر" to 1)
+        if (!evening) list.add("اللهم إني أسألك علماً نافعاً، ورزقاً طيباً، وعملاً متقبلاً" to 1)
+        if (evening) list.add("أعوذ بكلمات الله التامات من شر ما خلق" to 3)
+        list.add("بسم الله الذي لا يضر مع اسمه شيء في الأرض ولا في السماء وهو السميع العليم" to 3)
+        list.add("رضيت بالله رباً، وبالإسلام ديناً، وبمحمد صلى الله عليه وسلم نبياً" to 3)
+        list.add("اللهم عافني في بدني، اللهم عافني في سمعي، اللهم عافني في بصري، لا إله إلا أنت. اللهم إني أعوذ بك من الكفر والفقر، وأعوذ بك من عذاب القبر، لا إله إلا أنت" to 3)
+        list.add("حسبي الله لا إله إلا هو، عليه توكلت وهو رب العرش العظيم" to 7)
+        list.add("يا حي يا قيوم برحمتك أستغيث، أصلح لي شأني كله، ولا تكلني إلى نفسي طرفة عين" to 1)
+        val fitra = if (evening) "أمسينا" else "أصبحنا"
+        list.add("$fitra على فطرة الإسلام، وعلى كلمة الإخلاص، وعلى دين نبينا محمد صلى الله عليه وسلم، وعلى ملة أبينا إبراهيم حنيفاً مسلماً وما كان من المشركين" to 1)
+        if (!evening) list.add("سبحان الله وبحمده عدد خلقه، ورضا نفسه، وزنة عرشه، ومداد كلماته" to 3)
+        list.add("اللهم إني أسألك العفو والعافية في الدنيا والآخرة، اللهم إني أسألك العفو والعافية في ديني ودنياي وأهلي ومالي، اللهم استر عوراتي وآمن روعاتي، اللهم احفظني من بين يدي ومن خلفي وعن يميني وعن شمالي ومن فوقي، وأعوذ بعظمتك أن أغتال من تحتي" to 1)
+        list.add("لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير" to 10)
+        list.add("سبحان الله وبحمده" to 100)
+        list.add("اللهم صل وسلم على نبينا محمد" to 10)
+        return list
+    }
+
+    private fun showAdhkar(evening: Boolean) {
+        inAdhkar = true
+        val items = adhkarList(evening)
+        val prefix = if (evening) "e_" else "m_"
+        val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val counts = IntArray(items.size)
+        if (prefs.getString(prefix + "date", "") == today) {
+            for (i in items.indices) counts[i] = prefs.getInt(prefix + i, 0).coerceIn(0, items[i].second)
+        }
+        fun saveAdhkar() {
+            val e = prefs.edit()
+            e.putString(prefix + "date", today)
+            counts.forEachIndexed { i, c -> e.putInt(prefix + i, c) }
+            e.apply()
+        }
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(20), dp(40), dp(20), dp(24))
+
+        val head = TextView(this)
+        head.text = if (evening) "أذكار المساء" else "أذكار الصباح"
+        head.textSize = 28f
+        head.setTextColor(Color.WHITE)
+        head.typeface = Typeface.DEFAULT_BOLD
+        head.gravity = Gravity.CENTER
+        root.addView(head, LinearLayout.LayoutParams(match, wrap))
+
+        val prog = TextView(this)
+        prog.textSize = 16f
+        prog.setTextColor(Color.parseColor("#94A3B8"))
+        prog.gravity = Gravity.CENTER
+        val progLp = LinearLayout.LayoutParams(match, wrap)
+        progLp.topMargin = dp(8)
+        progLp.bottomMargin = dp(8)
+        root.addView(prog, progLp)
+        fun renderProg() {
+            val done = items.indices.count { counts[it] >= items[it].second }
+            prog.text = "أنجزت $done من " + items.size + "  •  اضغط زر العد بعد كل مرة، والضغط المطول للتراجع"
+        }
+
+        val nav = LinearLayout(this)
+        nav.orientation = LinearLayout.HORIZONTAL
+        val back = styled("رجوع للمسبحة", "#1E293B", "#93C5FD")
+        back.setOnClickListener { showCounter() }
+        val resetAll = styled("تصفير الأذكار", "#1E293B", "#FCA5A5")
+        nav.addView(back, LinearLayout.LayoutParams(0, wrap, 1f))
+        val resetLp = LinearLayout.LayoutParams(0, wrap, 1f)
+        resetLp.setMargins(dp(8), 0, 0, 0)
+        nav.addView(resetAll, resetLp)
+        root.addView(nav, LinearLayout.LayoutParams(match, wrap))
+
+        val countBtns = ArrayList<Button>()
+        items.forEachIndexed { i, item ->
+            val card = LinearLayout(this)
+            card.orientation = LinearLayout.VERTICAL
+            card.background = bg(Color.parseColor("#1E293B"), 14)
+            card.setPadding(dp(16), dp(14), dp(16), dp(14))
+            val tv = TextView(this)
+            tv.text = (i + 1).toString() + ". " + item.first
+            tv.textSize = 18f
+            tv.setTextColor(Color.WHITE)
+            tv.setLineSpacing(dp(6).toFloat(), 1f)
+            card.addView(tv, LinearLayout.LayoutParams(match, wrap))
+            val btn = styled("", "#2563EB", "#FFFFFF")
+            fun renderBtn() {
+                if (counts[i] >= item.second) {
+                    btn.text = "تم ✓  " + counts[i] + " / " + item.second
+                    btn.background = bg(Color.parseColor("#14532D"), 14)
+                } else {
+                    btn.text = "عدّ: " + counts[i] + " / " + item.second
+                    btn.background = bg(Color.parseColor("#2563EB"), 14)
+                }
+            }
+            btn.setOnClickListener {
+                if (counts[i] < item.second) {
+                    counts[i]++
+                    btn.performHapticFeedback(
+                        if (counts[i] >= item.second) HapticFeedbackConstants.LONG_PRESS
+                        else HapticFeedbackConstants.VIRTUAL_KEY
+                    )
+                    saveAdhkar()
+                    renderBtn()
+                    renderProg()
+                    if (items.indices.all { counts[it] >= items[it].second }) {
+                        Toast.makeText(this, "أتممت الأذكار، تقبل الله منك ✓", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            btn.setOnLongClickListener {
+                if (counts[i] > 0) {
+                    counts[i]--
+                    saveAdhkar()
+                    renderBtn()
+                    renderProg()
+                }
+                true
+            }
+            renderBtn()
+            countBtns.add(btn)
+            val btnLp = LinearLayout.LayoutParams(match, wrap)
+            btnLp.topMargin = dp(10)
+            card.addView(btn, btnLp)
+            val cardLp = LinearLayout.LayoutParams(match, wrap)
+            cardLp.topMargin = dp(12)
+            root.addView(card, cardLp)
+        }
+        resetAll.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("تصفير الأذكار؟")
+                .setMessage("سيتم تصفير تقدم " + (if (evening) "أذكار المساء" else "أذكار الصباح") + " كله.")
+                .setPositiveButton("تصفير") { _, _ ->
+                    counts.fill(0)
+                    saveAdhkar()
+                    showAdhkar(evening)
+                }
+                .setNegativeButton("إلغاء", null)
+                .show()
+        }
+        renderProg()
+        val scroll = ScrollView(this)
+        scroll.setBackgroundColor(Color.parseColor("#0F172A"))
+        scroll.isFillViewport = true
+        scroll.addView(root)
+        setContentView(scroll)
+    }
+
 }
