@@ -7,6 +7,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.os.Bundle
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -36,6 +37,17 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
     private lateinit var goalBtn: Button
     private var inAdhkar = false
+    private var player: MediaPlayer? = null
+
+    private fun stopAudio() {
+        player?.release()
+        player = null
+    }
+
+    override fun onPause() {
+        super.onPause()
+        player?.pause()
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -94,6 +106,7 @@ class MainActivity : Activity() {
     }
 
     private fun showCounter() {
+        stopAudio()
         inAdhkar = false
         buttons.clear()
         val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
@@ -341,6 +354,34 @@ class MainActivity : Activity() {
         resetLp.setMargins(dp(8), 0, 0, 0)
         nav.addView(resetAll, resetLp)
         root.addView(nav, LinearLayout.LayoutParams(match, wrap))
+
+        val audioBtn = styled("تشغيل الصوت ▶", "#14532D", "#BBF7D0")
+        audioBtn.setOnClickListener {
+            val current = player
+            when {
+                current == null -> {
+                    val resId = if (evening) R.raw.evening else R.raw.morning
+                    player = MediaPlayer.create(this, resId)
+                    player?.setOnCompletionListener {
+                        stopAudio()
+                        audioBtn.text = "تشغيل الصوت ▶"
+                    }
+                    player?.start()
+                    audioBtn.text = "إيقاف مؤقت ⏸"
+                }
+                current.isPlaying -> {
+                    current.pause()
+                    audioBtn.text = "استئناف الصوت ▶"
+                }
+                else -> {
+                    current.start()
+                    audioBtn.text = "إيقاف مؤقت ⏸"
+                }
+            }
+        }
+        val audioLp = LinearLayout.LayoutParams(match, wrap)
+        audioLp.topMargin = dp(12)
+        root.addView(audioBtn, audioLp)
 
         val countBtns = ArrayList<Button>()
         items.forEachIndexed { i, item ->
