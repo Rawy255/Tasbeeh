@@ -3,16 +3,24 @@ package com.rawy.tasbeeh
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -20,6 +28,8 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,15 +47,45 @@ class MainActivity : Activity() {
     private lateinit var hint: TextView
     private lateinit var progress: ProgressBar
     private lateinit var goalBtn: Button
+
     private var inAdhkar = false
+    private var adhkarEvening = false
+    private var adhkarIdx = 0
+    private var showCompletion = false
+    private var adhkarDateLoaded = ""
+
+    private var audioRenderFn: (() -> Unit)? = null
+    private var adhkarRefreshIfNewDayFn: (() -> Unit)? = null
+    private var audioReceiverRegistered = false
+    private var backCallback: Any? = null
+
+    private val audioStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioService.ACTION_STATE_CHANGED) {
+                audioRenderFn?.invoke()
+            }
+        }
+    }
+
+    companion object {
+        private const val KEY_IN_ADHKAR = "in_adhkar"
+        private const val KEY_ADHKAR_EVENING = "adhkar_evening"
+        private const val KEY_ADHKAR_IDX = "adhkar_idx"
+        private const val KEY_SHOW_COMPLETION = "show_completion"
+        private const val REQ_NOTIF = 1
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun bg(color: Int, radiusDp: Int, oval: Boolean = false): GradientDrawable {
+    private fun bg(color: Int, radiusDp: Int, oval: Boolean = false, ripple: Boolean = false): Drawable {
         val d = GradientDrawable()
         d.setColor(color)
         if (oval) d.setShape(GradientDrawable.OVAL) else d.setCornerRadius(dp(radiusDp).toFloat())
-        return d
+        return if (ripple) {
+            RippleDrawable(ColorStateList.valueOf(Color.parseColor("#33FFFFFF")), d, d)
+        } else {
+            d
+        }
     }
 
     private fun styled(text: String, fill: String, textColor: String): Button {
@@ -53,9 +93,63 @@ class MainActivity : Activity() {
         b.text = text
         b.isAllCaps = false
         b.setTextColor(Color.parseColor(textColor))
-        b.background = bg(Color.parseColor(fill), 14)
+        b.background = bg(Color.parseColor(fill), 14, ripple = true)
         return b
     }
+
+    private fun applyInsets(view: View, horizDp: Int, topDp: Int, bottomDp: Int) {
+        val baseH = dp(horizDp)
+        val baseTop = dp(topDp)
+        val baseBottom = dp(bottomDp)
+        view.setPadding(baseH, baseTop, baseH, baseBottom)
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            val topInset: Int
+            val bottomInset: Int
+            val leftInset: Int
+            val rightInset: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                topInset = sys.top
+                bottomInset = sys.bottom
+                leftInset = sys.left
+                rightInset = sys.right
+            } else {
+                @Suppress("DEPRECATION")
+                topInset = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                bottomInset = insets.systemWindowInsetBottom
+                @Suppress("DEPRECATION")
+                leftInset = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                rightInset = insets.systemWindowInsetRight
+            }
+            v.setPadding(baseH + leftInset, baseTop + topInset, baseH + rightInset, baseBottom + bottomInset)
+            insets
+        }
+        view.requestApplyInsets()
+    }
+
+    private fun updateBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (inAdhkar && backCallback == null) {
+            val cb = OnBackInvokedCallback { showCounter() }
+            backCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        } else if (!inAdhkar && backCallback != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback as OnBackInvokedCallback)
+            backCallback = null
+        }
+    }
+
+    private fun ensureNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }
+    }
+
+    private fun todayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     private fun save() {
         val e = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE).edit()
@@ -70,42 +164,106 @@ class MainActivity : Activity() {
         val c = counts[current]
         title.text = adhkar[current]
         counter.text = c.toString()
+        counter.contentDescription = "${adhkar[current]}، العدد الحالي $c، اضغط للزيادة"
         goalBtn.text = "الهدف: " + (if (goal == 0) "حر" else goal.toString())
         if (goal > 0) {
-            progress.visibility = android.view.View.VISIBLE
+            progress.visibility = View.VISIBLE
             progress.max = goal
             progress.progress = c % goal
             hint.text = "الجولة: " + (c % goal) + " / " + goal + "  •  جولات مكتملة: " + (c / goal)
         } else {
-            progress.visibility = android.view.View.INVISIBLE
+            progress.visibility = View.INVISIBLE
             hint.text = "بلا هدف محدد"
         }
         total.text = "المجموع: " + counts.sum()
         buttons.forEachIndexed { i, b ->
-            b.background = bg(Color.parseColor(if (i == current) "#2563EB" else "#1E293B"), 14)
+            b.background = bg(Color.parseColor(if (i == current) "#2563EB" else "#1E293B"), 14, ripple = true)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        if (savedInstanceState != null && savedInstanceState.getBoolean(KEY_IN_ADHKAR, false)) {
+            adhkarEvening = savedInstanceState.getBoolean(KEY_ADHKAR_EVENING, false)
+            adhkarIdx = savedInstanceState.getInt(KEY_ADHKAR_IDX, 0)
+            showCompletion = savedInstanceState.getBoolean(KEY_SHOW_COMPLETION, false)
+            showAdhkar(adhkarEvening, restoreIdx = adhkarIdx, restoreCompletion = showCompletion)
+        } else {
+            showCounter()
         }
-        showCounter()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_IN_ADHKAR, inAdhkar)
+        outState.putBoolean(KEY_ADHKAR_EVENING, adhkarEvening)
+        outState.putInt(KEY_ADHKAR_IDX, adhkarIdx)
+        outState.putBoolean(KEY_SHOW_COMPLETION, showCompletion)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!audioReceiverRegistered) {
+            val filter = IntentFilter(AudioService.ACTION_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(audioStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(audioStateReceiver, filter)
+            }
+            audioReceiverRegistered = true
+        }
+        audioRenderFn?.invoke()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (inAdhkar) {
+            adhkarRefreshIfNewDayFn?.invoke()
+        }
+        audioRenderFn?.invoke()
+    }
+
+    override fun onStop() {
+        if (audioReceiverRegistered) {
+            try {
+                unregisterReceiver(audioStateReceiver)
+            } catch (_: IllegalArgumentException) {
+                // Already unregistered.
+            }
+            audioReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback as OnBackInvokedCallback)
+            backCallback = null
+        }
+        audioRenderFn = null
+        adhkarRefreshIfNewDayFn = null
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (inAdhkar) showCounter() else super.onBackPressed()
     }
 
     private fun showCounter() {
         inAdhkar = false
+        audioRenderFn = null
+        adhkarRefreshIfNewDayFn = null
+        updateBackCallback()
         buttons.clear()
         val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
         for (i in counts.indices) counts[i] = prefs.getInt("c$i", 0)
         current = prefs.getInt("cur", 0).coerceIn(0, adhkar.size - 1)
         goalIdx = prefs.getInt("goal", 0).coerceIn(0, goals.size - 1)
-        window.statusBarColor = Color.parseColor("#0F172A")
+        val bgColor = Color.parseColor("#0F172A")
+        window.statusBarColor = bgColor
+        window.navigationBarColor = bgColor
 
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -113,7 +271,7 @@ class MainActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.gravity = Gravity.CENTER_HORIZONTAL
-        root.setPadding(dp(20), dp(40), dp(20), dp(24))
+        applyInsets(root, horizDp = 20, topDp = 24, bottomDp = 24)
 
         title = TextView(this)
         title.textSize = 30f
@@ -127,7 +285,9 @@ class MainActivity : Activity() {
         counter.setTextColor(Color.WHITE)
         counter.typeface = Typeface.DEFAULT_BOLD
         counter.gravity = Gravity.CENTER
-        counter.background = bg(Color.parseColor("#2563EB"), 0, true)
+        counter.isClickable = true
+        counter.isFocusable = true
+        counter.background = bg(Color.parseColor("#2563EB"), 0, oval = true, ripple = true)
         counter.setOnClickListener {
             counts[current]++
             val goal = goals[goalIdx]
@@ -242,7 +402,16 @@ class MainActivity : Activity() {
         root.addView(total, totalLp)
 
         val version = TextView(this)
-        val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
+        val ver = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)).versionName
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0).versionName
+            } ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
         version.text = "الإصدار $ver"
         version.textSize = 12f
         version.setTextColor(Color.parseColor("#64748B"))
@@ -252,12 +421,13 @@ class MainActivity : Activity() {
         root.addView(version, verLp)
 
         val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor("#0F172A"))
+        scroll.setBackgroundColor(bgColor)
         scroll.isFillViewport = true
         scroll.addView(root)
         setContentView(scroll)
         render()
     }
+
     private fun adhkarList(evening: Boolean): List<Pair<String, Int>> {
         val list = ArrayList<Pair<String, Int>>()
         list.add("آية الكرسي: الله لا إله إلا هو الحي القيوم، لا تأخذه سنة ولا نوم، له ما في السماوات وما في الأرض، من ذا الذي يشفع عنده إلا بإذنه، يعلم ما بين أيديهم وما خلفهم، ولا يحيطون بشيء من علمه إلا بما شاء، وسع كرسيه السماوات والأرض، ولا يئوده حفظهما، وهو العلي العظيم" to 1)
@@ -293,24 +463,37 @@ class MainActivity : Activity() {
         return list
     }
 
-    private fun showAdhkar(evening: Boolean) {
+    private fun showAdhkar(
+        evening: Boolean,
+        restoreIdx: Int? = null,
+        restoreCompletion: Boolean? = null
+    ) {
         inAdhkar = true
+        adhkarEvening = evening
+        updateBackCallback()
         val items = adhkarList(evening)
         val prefix = if (evening) "e_" else "m_"
         val key = if (evening) "evening" else "morning"
         val prefs = getSharedPreferences("tasbeeh", Context.MODE_PRIVATE)
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        adhkarDateLoaded = todayString()
         val counts = IntArray(items.size)
-        if (prefs.getString(prefix + "date", "") == today) {
+        if (prefs.getString(prefix + "date", "") == adhkarDateLoaded) {
             for (i in items.indices) counts[i] = prefs.getInt(prefix + i, 0).coerceIn(0, items[i].second)
         }
         fun saveAdhkar() {
             val e = prefs.edit()
-            e.putString(prefix + "date", today)
+            e.putString(prefix + "date", adhkarDateLoaded)
             counts.forEachIndexed { i, c -> e.putInt(prefix + i, c) }
             e.apply()
         }
-        var idx = items.indices.firstOrNull { counts[it] < items[it].second } ?: items.size - 1
+        val firstIncomplete = items.indices.firstOrNull { counts[it] < items[it].second }
+        adhkarIdx = restoreIdx?.coerceIn(0, items.size - 1) ?: (firstIncomplete ?: 0)
+        showCompletion = restoreCompletion ?: (firstIncomplete == null)
+
+        val bgColor = Color.parseColor(if (evening) "#111827" else "#0C1A12")
+        window.statusBarColor = bgColor
+        window.navigationBarColor = bgColor
+
         val palette = if (evening) {
             listOf("#312E81", "#4C1D95", "#701A75", "#1E3A8A", "#134E4A", "#581C87")
         } else {
@@ -320,7 +503,7 @@ class MainActivity : Activity() {
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(20), dp(40), dp(20), dp(24))
+        applyInsets(root, horizDp = 20, topDp = 24, bottomDp = 24)
 
         val head = TextView(this)
         head.text = if (evening) "أذكار المساء" else "أذكار الصباح"
@@ -362,27 +545,38 @@ class MainActivity : Activity() {
         audioRow.orientation = LinearLayout.HORIZONTAL
         val audioBtn = styled("", "#14532D", "#BBF7D0")
         val stopBtn = styled("إيقاف الصوت", "#1E293B", "#FCA5A5")
+        stopBtn.contentDescription = "إيقاف تشغيل الأذكار الصوتية"
         fun renderAudio() {
+            val isThisTrack = AudioService.currentKey == key
             audioBtn.text = when {
-                AudioService.currentKey == key && AudioService.state == "playing" -> "إيقاف مؤقت ⏸"
-                AudioService.currentKey == key && AudioService.state == "paused" -> "استئناف الصوت ▶"
+                isThisTrack && AudioService.state == AudioService.STATE_LOADING -> "جاري التحضير..."
+                isThisTrack && AudioService.state == AudioService.STATE_PLAYING -> "إيقاف مؤقت ⏸"
+                isThisTrack && AudioService.state == AudioService.STATE_PAUSED -> "استئناف الصوت ▶"
                 else -> "تشغيل الصوت ▶"
             }
+            audioBtn.isEnabled = !(isThisTrack && AudioService.state == AudioService.STATE_LOADING)
+            stopBtn.isEnabled = AudioService.state != AudioService.STATE_STOPPED
+            stopBtn.alpha = if (stopBtn.isEnabled) 1f else 0.5f
         }
         audioBtn.setOnClickListener {
+            val isThisTrack = AudioService.currentKey == key
             when {
-                AudioService.currentKey == key && AudioService.state == "playing" ->
-                    AudioService.send(this, "pause")
-                AudioService.currentKey == key && AudioService.state == "paused" ->
-                    AudioService.send(this, "resume")
-                else -> AudioService.send(this, "play", evening)
+                isThisTrack && AudioService.state == AudioService.STATE_PLAYING ->
+                    AudioService.send(this, AudioService.ACTION_PAUSE)
+                isThisTrack && AudioService.state == AudioService.STATE_PAUSED ->
+                    AudioService.send(this, AudioService.ACTION_RESUME)
+                else -> {
+                    ensureNotificationPermissionIfNeeded()
+                    AudioService.send(this, AudioService.ACTION_PLAY, evening)
+                }
             }
-            audioBtn.postDelayed({ renderAudio() }, 400)
+            renderAudio()
         }
         stopBtn.setOnClickListener {
-            AudioService.send(this, "stop")
-            audioBtn.postDelayed({ renderAudio() }, 400)
+            AudioService.send(this, AudioService.ACTION_STOP)
+            renderAudio()
         }
+        audioRenderFn = { renderAudio() }
         renderAudio()
         audioRow.addView(audioBtn, LinearLayout.LayoutParams(0, wrap, 2f))
         val stopLp = LinearLayout.LayoutParams(0, wrap, 1f)
@@ -395,7 +589,10 @@ class MainActivity : Activity() {
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.gravity = Gravity.CENTER
+        card.minimumHeight = dp(320)
         card.setPadding(dp(24), dp(28), dp(24), dp(28))
+        card.isClickable = true
+        card.isFocusable = true
         val cardText = TextView(this)
         cardText.setTextColor(Color.WHITE)
         cardText.gravity = Gravity.CENTER
@@ -426,73 +623,114 @@ class MainActivity : Activity() {
         fun renderCard() {
             val done = items.indices.count { counts[it] >= items[it].second }
             bar.progress = done
-            if (done >= items.size) {
+            if (showCompletion && done >= items.size) {
                 prog.text = "أنجزت " + items.size + " من " + items.size
-                card.background = GradientDrawable(
+                val grad = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     intArrayOf(Color.parseColor("#14532D"), Color.parseColor("#052E16"))
                 ).apply { cornerRadius = dp(24).toFloat() }
+                card.background = grad
                 cardText.text = "أتممت " + (if (evening) "أذكار المساء" else "أذكار الصباح") + "\nتقبل الله منك ✓"
                 cardText.textSize = 26f
-                countBtn.text = "تم الكل ✓"
-                countBtn.background = bg(Color.parseColor("#14532D"), 16)
+                card.contentDescription = cardText.text
+                countBtn.text = "مراجعة الأذكار"
+                countBtn.background = bg(Color.parseColor("#14532D"), 16, ripple = true)
+                moveRow.visibility = View.INVISIBLE
                 return
             }
-            val item = items[idx]
-            prog.text = "الذكر " + (idx + 1) + " من " + items.size + "  •  أنجزت $done"
-            card.background = GradientDrawable(
+            moveRow.visibility = View.VISIBLE
+            val item = items[adhkarIdx]
+            prog.text = "الذكر " + (adhkarIdx + 1) + " من " + items.size + "  •  أنجزت $done"
+            val grad = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor(palette[idx % palette.size]), Color.parseColor("#0F172A"))
+                intArrayOf(Color.parseColor(palette[adhkarIdx % palette.size]), Color.parseColor("#0F172A"))
             ).apply { cornerRadius = dp(24).toFloat() }
-            card.minimumHeight = dp(320)
+            card.background = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22FFFFFF")), grad, grad)
             cardText.text = item.first
             cardText.textSize = when {
                 item.first.length > 320 -> 19f
                 item.first.length > 160 -> 21f
                 else -> 25f
             }
-            if (counts[idx] >= item.second) {
-                countBtn.text = "تم ✓  " + counts[idx] + " / " + item.second
-                countBtn.background = bg(Color.parseColor("#14532D"), 16)
+            card.contentDescription = "${item.first}، التكرار ${counts[adhkarIdx]} من ${item.second}"
+            if (counts[adhkarIdx] >= item.second) {
+                countBtn.text = "تم ✓  " + counts[adhkarIdx] + " / " + item.second
+                countBtn.background = bg(Color.parseColor("#14532D"), 16, ripple = true)
             } else {
-                countBtn.text = "عدّ: " + counts[idx] + " / " + item.second
-                countBtn.background = bg(Color.parseColor("#2563EB"), 16)
+                countBtn.text = "عدّ: " + counts[adhkarIdx] + " / " + item.second
+                countBtn.background = bg(Color.parseColor("#2563EB"), 16, ripple = true)
+            }
+            prevBtn.isEnabled = adhkarIdx > 0
+            prevBtn.alpha = if (prevBtn.isEnabled) 1f else 0.45f
+            nextBtn.isEnabled = adhkarIdx < items.size - 1
+            nextBtn.alpha = if (nextBtn.isEnabled) 1f else 0.45f
+        }
+
+        adhkarRefreshIfNewDayFn = {
+            val now = todayString()
+            if (now != adhkarDateLoaded) {
+                adhkarDateLoaded = now
+                counts.fill(0)
+                adhkarIdx = 0
+                showCompletion = false
+                renderCard()
             }
         }
+
         countBtn.setOnClickListener {
-            if (items.indices.all { counts[it] >= items[it].second }) return@setOnClickListener
-            if (counts[idx] < items[idx].second) {
-                counts[idx]++
+            val allDone = items.indices.all { counts[it] >= items[it].second }
+            if (showCompletion && allDone) {
+                showCompletion = false
+                adhkarIdx = 0
+                renderCard()
+                return@setOnClickListener
+            }
+            if (counts[adhkarIdx] < items[adhkarIdx].second) {
+                counts[adhkarIdx]++
                 countBtn.performHapticFeedback(
-                    if (counts[idx] >= items[idx].second) HapticFeedbackConstants.LONG_PRESS
+                    if (counts[adhkarIdx] >= items[adhkarIdx].second) HapticFeedbackConstants.LONG_PRESS
                     else HapticFeedbackConstants.VIRTUAL_KEY
                 )
                 saveAdhkar()
-                if (counts[idx] >= items[idx].second) {
-                    val next = items.indices.firstOrNull { it > idx && counts[it] < items[it].second }
+                if (counts[adhkarIdx] >= items[adhkarIdx].second) {
+                    val next = items.indices.firstOrNull { it > adhkarIdx && counts[it] < items[it].second }
                         ?: items.indices.firstOrNull { counts[it] < items[it].second }
-                    if (next != null) idx = next
-                    else Toast.makeText(this, "أتممت الأذكار، تقبل الله منك ✓", Toast.LENGTH_LONG).show()
+                    if (next != null) {
+                        adhkarIdx = next
+                    } else {
+                        showCompletion = true
+                        Toast.makeText(this, "أتممت الأذكار، تقبل الله منك ✓", Toast.LENGTH_LONG).show()
+                    }
                 }
                 renderCard()
             }
         }
-        countBtn.setOnLongClickListener {
-            if (counts[idx] > 0) {
-                counts[idx]--
+        val decrementCurrent: () -> Boolean = {
+            if (!showCompletion && counts[adhkarIdx] > 0) {
+                counts[adhkarIdx]--
                 saveAdhkar()
                 renderCard()
+                true
+            } else {
+                false
             }
-            true
         }
-        card.setOnClickListener { countBtn.performClick() }
+        countBtn.setOnLongClickListener { decrementCurrent() }
+        card.setOnClickListener {
+            if (!showCompletion) countBtn.performClick()
+        }
+        card.setOnLongClickListener { decrementCurrent() }
         prevBtn.setOnClickListener {
-            if (idx > 0) idx--
-            renderCard()
+            if (adhkarIdx > 0) {
+                adhkarIdx--
+                renderCard()
+            }
         }
         nextBtn.setOnClickListener {
-            if (idx < items.size - 1) idx++
-            renderCard()
+            if (adhkarIdx < items.size - 1) {
+                adhkarIdx++
+                renderCard()
+            }
         }
         resetAll.setOnClickListener {
             AlertDialog.Builder(this)
@@ -500,8 +738,9 @@ class MainActivity : Activity() {
                 .setMessage("سيتم تصفير تقدم " + (if (evening) "أذكار المساء" else "أذكار الصباح") + " كله.")
                 .setPositiveButton("تصفير") { _, _ ->
                     counts.fill(0)
+                    showCompletion = false
+                    adhkarIdx = 0
                     saveAdhkar()
-                    idx = 0
                     renderCard()
                 }
                 .setNegativeButton("إلغاء", null)
@@ -509,7 +748,7 @@ class MainActivity : Activity() {
         }
         renderCard()
         val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor(if (evening) "#111827" else "#0C1A12"))
+        scroll.setBackgroundColor(bgColor)
         scroll.isFillViewport = true
         scroll.addView(root)
         setContentView(scroll)
